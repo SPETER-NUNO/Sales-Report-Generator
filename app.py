@@ -2,6 +2,7 @@ import io
 import zipfile
 from copy import copy
 from datetime import datetime
+from pathlib import Path
 import pandas as pd
 import openpyxl
 from openpyxl.utils import get_column_letter
@@ -9,7 +10,10 @@ import streamlit as st
 
 st.set_page_config(page_title="Branch Sales Report Generator", page_icon="📊", layout="wide")
 
-# Default mapping from Raw Payment Code -> Template Row Label
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_STORE_LIST_PATH = BASE_DIR / "data" / "Store List (3).xlsx"
+DEFAULT_TEMPLATE_PATH = BASE_DIR / "data" / "DECEMBER 2026 BRANCH SALES.xlsx"
+
 DEFAULT_CODE_MAPPING = {
     12: "Mpesa",        # MPESA
     23: "Mpesa",        # MPESA C2B
@@ -45,7 +49,6 @@ TEMPLATE_ROWS = [
 
 
 def format_tab_name(raw_date) -> str:
-    """Convert raw Date Filter (e.g. '04/12/26' or datetime) into '04.12.2026'."""
     if isinstance(raw_date, (datetime, pd.Timestamp)):
         return raw_date.strftime("%d.%m.%Y")
     date_str = str(raw_date).strip()
@@ -65,7 +68,6 @@ def parse_date_sort_key(tab_name: str):
 
 
 def copy_sheet_style_and_layout(src_ws, dst_ws):
-    """Clone values, formulas, styles, and column widths from TEMPELATE to a new date tab."""
     for col_letter, dim in src_ws.column_dimensions.items():
         dst_ws.column_dimensions[col_letter].width = dim.width
 
@@ -83,78 +85,81 @@ def copy_sheet_style_and_layout(src_ws, dst_ws):
                 dst_cell.number_format = src_cell.number_format
 
 
-def load_store_mapping(store_file) -> dict:
-    """Return {Store Code (e.g. 'J001'): Branch Name (e.g. 'Mesora')}."""
-    df_stores = pd.read_excel(store_file)
+def load_store_mapping(store_source) -> dict:
+    df_stores = pd.read_excel(store_source)
     df_stores["No."] = df_stores["No."].astype(str).str.strip()
     df_stores["Name"] = df_stores["Name"].astype(str).str.strip()
     return dict(zip(df_stores["No."], df_stores["Name"]))
 
 
-def extract_zip_data(zip_file, store_map: dict, code_map: dict) -> dict:
-    """
-    Parse all Excel files inside the uploaded ZIP.
-    Returns { '04.12.2026': { branch_name: { row_label: amount } } }
-    """
+def _parse_single_raw_df(df: pd.DataFrame, store_map: dict, code_map: dict, daily_data: dict, source_name: str):
+    if "Date Filter" not in df.columns or "Code" not in df.columns:
+        raise ValueError(f"Unexpected format in {source_name}: missing 'Date Filter' or 'Code' column.")
+
+    store_cols = [c for c in df.columns if str(c).strip() in store_map]
+
+    for date_val, group in df.groupby("Date Filter"):
+        tab_name = format_tab_name(date_val)
+        daily_data.setdefault(tab_name, {})
+
+        for _, row in group.iterrows():
+            try:
+                code = int(row["Code"])
+            except (ValueError, TypeError):
+                continue
+
+            target_row = code_map.get(code)
+            if not target_row:
+                continue
+
+            for sc in store_cols:
+                branch_name = store_map[str(sc).strip()]
+                val = pd.to_numeric(row[sc], errors="coerce")
+                val = 0.0 if pd.isna(val) else float(val)
+
+                branch_dict = daily_data[tab_name].setdefault(branch_name, {})
+                branch_dict[target_row] = branch_dict.get(target_row, 0.0) + val
+
+
+def extract_raw_data(uploaded_raw_file, store_map: dict, code_map: dict) -> dict:
     daily_data = {}
-    with zipfile.ZipFile(zip_file, "r") as z:
-        excel_files = [
-            f for f in z.namelist()
-            if f.lower().endswith((".xlsx", ".xls")) and not f.startswith("__MACOSX")
-        ]
-        if not excel_files:
-            raise ValueError("No Excel (.xlsx) files found inside the uploaded ZIP.")
+    filename = uploaded_raw_file.name.lower()
 
-        for fname in excel_files:
-            with z.open(fname) as f:
-                df = pd.read_excel(f)
+    if filename.endswith(".zip"):
+        with zipfile.ZipFile(uploaded_raw_file, "r") as z:
+            excel_files = [
+                f for f in z.namelist()
+                if f.lower().endswith((".xlsx", ".xls")) and not f.startswith("__MACOSX")
+            ]
+            if not excel_files:
+                raise ValueError("No Excel (.xlsx) files found inside the uploaded ZIP.")
 
-            if "Date Filter" not in df.columns or "Code" not in df.columns:
-                raise ValueError(f"Unexpected format in {fname}: missing 'Date Filter' or 'Code' column.")
-
-            store_cols = [c for c in df.columns if str(c).strip() in store_map]
-
-            for date_val, group in df.groupby("Date Filter"):
-                tab_name = format_tab_name(date_val)
-                if tab_name not in daily_data:
-                    daily_data[tab_name] = {}
-
-                for _, row in group.iterrows():
-                    try:
-                        code = int(row["Code"])
-                    except (ValueError, TypeError):
-                        continue
-
-                    target_row = code_map.get(code)
-                    if not target_row:
-                        continue
-
-                    for sc in store_cols:
-                        branch_name = store_map[str(sc).strip()]
-                        val = pd.to_numeric(row[sc], errors="coerce")
-                        val = 0.0 if pd.isna(val) else float(val)
-
-                        branch_dict = daily_data[tab_name].setdefault(branch_name, {})
-                        branch_dict[target_row] = branch_dict.get(target_row, 0.0) + val
+            for fname in excel_files:
+                with z.open(fname) as f:
+                    df = pd.read_excel(f)
+                _parse_single_raw_df(df, store_map, code_map, daily_data, fname)
+    elif filename.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(uploaded_raw_file)
+        _parse_single_raw_df(df, store_map, code_map, daily_data, uploaded_raw_file.name)
+    else:
+        raise ValueError("Please upload a .zip file (or .xlsx raw export).")
 
     return daily_data
 
 
-def build_report_workbook(template_file, daily_data: dict, include_template_tab: bool = True) -> bytes:
-    wb = openpyxl.load_workbook(template_file)
+def build_report_workbook(template_source, daily_data: dict, include_template_tab: bool = True) -> bytes:
+    wb = openpyxl.load_workbook(template_source)
     if "TEMPELATE" not in wb.sheetnames:
         raise ValueError("Template workbook must contain a sheet named 'TEMPELATE'.")
 
     tpl_ws = wb["TEMPELATE"]
 
-    # Map branch header names (Row 1) -> column index
     branch_to_col = {}
     for c in range(2, tpl_ws.max_column):
         header_val = tpl_ws.cell(1, c).value
         if header_val and str(header_val).strip().upper() != "TOTALS":
             branch_to_col[str(header_val).strip().lower()] = c
 
-    # Map payment row labels (Col A) -> row index
     label_to_row = {}
     for r in range(2, tpl_ws.max_row + 1):
         row_val = tpl_ws.cell(r, 1).value
@@ -169,14 +174,12 @@ def build_report_workbook(template_file, daily_data: dict, include_template_tab:
         ws = wb.create_sheet(title=tab_name)
         copy_sheet_style_and_layout(tpl_ws, ws)
 
-        # Initialize all data cells to 0 so formulas calculate cleanly
         for r in label_to_row.values():
             for c in branch_to_col.values():
                 cell = ws.cell(r, c)
                 cell.value = 0
                 cell.number_format = "#,##0"
 
-        # Populate values for each branch & payment type
         branch_records = daily_data[tab_name]
         for branch_name, payments in branch_records.items():
             col_idx = branch_to_col.get(branch_name.strip().lower())
@@ -187,11 +190,9 @@ def build_report_workbook(template_file, daily_data: dict, include_template_tab:
                 if row_idx:
                     ws.cell(row_idx, col_idx).value = round(amount, 2)
 
-        # Ensure TOTALS column and CREDIT row formulas & number formats are intact
         last_branch_col = max(branch_to_col.values())
         last_branch_letter = get_column_letter(last_branch_col)
         totals_col = last_branch_col + 1
-        totals_letter = get_column_letter(totals_col)
         credit_row = max(label_to_row.values()) + 1
 
         for r in label_to_row.values():
@@ -205,7 +206,6 @@ def build_report_workbook(template_file, daily_data: dict, include_template_tab:
             c_cell.value = f"=SUM({col_let}2:{col_let}{credit_row - 1})"
             c_cell.number_format = "#,##0"
 
-    # Remove empty placeholder sheets like '01.12.2026' if not in the uploaded ZIP
     for sname in list(wb.sheetnames):
         if sname != "TEMPELATE" and sname not in sorted_tabs:
             ws_check = wb[sname]
@@ -223,22 +223,29 @@ def build_report_workbook(template_file, daily_data: dict, include_template_tab:
 
 # ---------------- STREAMLIT UI ----------------
 st.title("📊 Branch Sales Report Generator")
-st.markdown("Upload your zipped POS exports, Store List, and Report Template to generate your formatted multi-day branch sales workbook.")
+st.markdown("Upload your zipped raw detailed report to generate the formatted multi-day branch sales workbook.")
 
-col1, col2, col3 = st.columns(3)
-with col1:
-    zip_upload = st.file_uploader("1. Raw Detailed Reports (.zip)", type=["zip"])
-with col2:
-    store_upload = st.file_uploader("2. Store List (.xlsx)", type=["xlsx"])
-with col3:
-    template_upload = st.file_uploader("3. Report Template (.xlsx)", type=["xlsx"])
+with st.sidebar:
+    st.header("Settings")
+    include_tpl = st.checkbox("Keep 'TEMPELATE' tab in output", value=True)
+    with st.expander("Override Saved Files (Optional)"):
+        store_override = st.file_uploader("Custom Store List (.xlsx)", type=["xlsx"])
+        template_override = st.file_uploader("Custom Report Template (.xlsx)", type=["xlsx"])
 
-with st.expander("⚙️ Payment Code Mapping & Output Options", expanded=False):
-    include_tpl = st.checkbox("Keep 'TEMPELATE' tab in final workbook", value=True)
-    st.caption("Edit which POS Payment Codes map to each row in your report:")
-    mapping_rows = [
-        {"Code": k, "Report Row": v} for k, v in sorted(DEFAULT_CODE_MAPPING.items())
-    ]
+store_source = store_override if store_override is not None else DEFAULT_STORE_LIST_PATH
+template_source = template_override if template_override is not None else DEFAULT_TEMPLATE_PATH
+
+if not Path(store_source).exists() and store_override is None:
+    st.error(f"Missing saved Store List at `{DEFAULT_STORE_LIST_PATH}`.")
+    st.stop()
+
+if not Path(template_source).exists() and template_override is None:
+    st.error(f"Missing saved Report Template at `{DEFAULT_TEMPLATE_PATH}`.")
+    st.stop()
+
+with st.expander("⚙️ Payment Code Mapping", expanded=False):
+    st.caption("Adjust POS Payment Code mappings if needed:")
+    mapping_rows = [{"Code": k, "Report Row": v} for k, v in sorted(DEFAULT_CODE_MAPPING.items())]
     edited_df = st.data_editor(
         pd.DataFrame(mapping_rows),
         num_rows="dynamic",
@@ -253,21 +260,23 @@ with st.expander("⚙️ Payment Code Mapping & Output Options", expanded=False)
         for _, r in edited_df.dropna().iterrows()
     }
 
-if zip_upload and store_upload and template_upload:
+raw_upload = st.file_uploader("Upload Raw Detailed Report (.zip)", type=["zip", "xlsx"])
+
+if raw_upload is not None:
     try:
-        store_map = load_store_mapping(store_upload)
-        daily_data = extract_zip_data(zip_upload, store_map, active_code_map)
+        store_map = load_store_mapping(store_source)
+        daily_data = extract_raw_data(raw_upload, store_map, active_code_map)
 
-        st.success(f"Parsed **{len(daily_data)}** report date(s): {', '.join(sorted(daily_data.keys(), key=parse_date_sort_key))}")
+        sorted_dates = sorted(daily_data.keys(), key=parse_date_sort_key)
+        st.success(f"Generated **{len(sorted_dates)}** date sheet(s): {', '.join(sorted_dates)}")
 
-        # Preview tab selector
-        selected_date = st.selectbox("Preview Generated Date Tab", sorted(daily_data.keys(), key=parse_date_sort_key))
+        selected_date = st.selectbox("Preview Date Sheet", sorted_dates)
         preview_df = pd.DataFrame(daily_data[selected_date]).reindex(TEMPLATE_ROWS).fillna(0)
         preview_df["TOTALS"] = preview_df.sum(axis=1)
         preview_df.loc["CREDIT"] = preview_df.sum(axis=0)
         st.dataframe(preview_df.style.format("{:,.0f}"), use_container_width=True)
 
-        report_bytes = build_report_workbook(template_upload, daily_data, include_template_tab=include_tpl)
+        report_bytes = build_report_workbook(template_source, daily_data, include_template_tab=include_tpl)
         out_filename = f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx"
 
         st.download_button(
@@ -280,4 +289,4 @@ if zip_upload and store_upload and template_upload:
     except Exception as e:
         st.error(f"Error generating report: {e}")
 else:
-    st.info("Upload all three files above to preview and download your report.")
+    st.info("Upload your raw `.zip` file above to generate and download the report.")
