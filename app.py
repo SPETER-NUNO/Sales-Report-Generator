@@ -171,7 +171,7 @@ def extract_raw_data(uploaded_raw_file, store_map: dict, code_map: dict) -> dict
     return daily_data
 
 
-def build_report_workbook(template_source, daily_data: dict, include_template_tab: bool = True) -> bytes:
+def build_report_workbook(template_source, daily_data: dict, include_template_tab: bool = False) -> bytes:
     wb = openpyxl.load_workbook(template_source)
     if "TEMPELATE" not in wb.sheetnames:
         raise ValueError("Template workbook must contain a sheet named 'TEMPELATE'.")
@@ -179,16 +179,39 @@ def build_report_workbook(template_source, daily_data: dict, include_template_ta
     tpl_ws = wb["TEMPELATE"]
 
     branch_to_col = {}
-    for c in range(2, tpl_ws.max_column):
+    totals_col = None
+    for c in range(2, tpl_ws.max_column + 1):
         header_val = tpl_ws.cell(1, c).value
-        if header_val and str(header_val).strip().upper() != "TOTALS":
-            branch_to_col[str(header_val).strip().lower()] = c
+        if header_val:
+            cleaned = str(header_val).strip()
+            if cleaned.upper() == "TOTALS":
+                totals_col = c
+            else:
+                branch_to_col[cleaned.lower()] = c
+
+    if totals_col is None:
+        totals_col = (max(branch_to_col.values()) + 1) if branch_to_col else tpl_ws.max_column
 
     label_to_row = {}
+    total_sales_row = None
     for r in range(2, tpl_ws.max_row + 1):
         row_val = tpl_ws.cell(r, 1).value
-        if row_val and str(row_val).strip().upper() != "CREDIT":
-            label_to_row[str(row_val).strip().lower()] = r
+        if row_val:
+            cleaned_row = str(row_val).strip()
+            upper_row = cleaned_row.upper()
+            if upper_row in ("TOTAL SALES", "TOTALS", "CREDIT"):
+                total_sales_row = r
+            else:
+                label_to_row[cleaned_row.lower()] = r
+
+    if total_sales_row is None:
+        total_sales_row = max(label_to_row.values(), default=29) + 1
+
+    payment_rows = sorted(r for r in label_to_row.values() if r < total_sales_row)
+    first_pay_row = min(payment_rows, default=2)
+    last_pay_row = max(payment_rows, default=total_sales_row - 1)
+    last_branch_col = max(branch_to_col.values(), default=totals_col - 1)
+    last_branch_letter = get_column_letter(last_branch_col)
 
     sorted_tabs = sorted(daily_data.keys(), key=parse_date_sort_key)
 
@@ -198,7 +221,10 @@ def build_report_workbook(template_source, daily_data: dict, include_template_ta
         ws = wb.create_sheet(title=tab_name)
         copy_sheet_style_and_layout(tpl_ws, ws)
 
-        for r in label_to_row.values():
+        if ws.max_row > total_sales_row:
+            ws.delete_rows(total_sales_row + 1, ws.max_row - total_sales_row)
+
+        for r in payment_rows:
             for c in branch_to_col.values():
                 cell = ws.cell(r, c)
                 cell.value = 0
@@ -211,24 +237,22 @@ def build_report_workbook(template_source, daily_data: dict, include_template_ta
                 continue
             for pay_label, amount in payments.items():
                 row_idx = label_to_row.get(pay_label.strip().lower())
-                if row_idx:
+                if row_idx and row_idx in payment_rows:
                     ws.cell(row_idx, col_idx).value = round(amount, 2)
 
-        last_branch_col = max(branch_to_col.values())
-        last_branch_letter = get_column_letter(last_branch_col)
-        totals_col = last_branch_col + 1
-        credit_row = max(label_to_row.values()) + 1
-
-        for r in label_to_row.values():
+        for r in payment_rows:
             t_cell = ws.cell(r, totals_col)
             t_cell.value = f"=SUM(B{r}:{last_branch_letter}{r})"
             t_cell.number_format = "#,##0"
 
+        if ws.cell(total_sales_row, 1).value is None:
+            ws.cell(total_sales_row, 1).value = "Total Sales"
+
         for c in range(2, totals_col + 1):
             col_let = get_column_letter(c)
-            c_cell = ws.cell(credit_row, c)
-            c_cell.value = f"=SUM({col_let}2:{col_let}{credit_row - 1})"
-            c_cell.number_format = "#,##0"
+            s_cell = ws.cell(total_sales_row, c)
+            s_cell.value = f"=SUM({col_let}{first_pay_row}:{col_let}{last_pay_row})"
+            s_cell.number_format = "#,##0"
 
     for sname in list(wb.sheetnames):
         if sname != "TEMPELATE" and sname not in sorted_tabs:
@@ -236,7 +260,7 @@ def build_report_workbook(template_source, daily_data: dict, include_template_ta
             if ws_check.max_row <= 1 and ws_check.max_column <= 1:
                 del wb[sname]
 
-    if not include_template_tab and len(wb.sheetnames) > 1:
+    if not include_template_tab and "TEMPELATE" in wb.sheetnames and len(wb.sheetnames) > 1:
         del wb["TEMPELATE"]
 
     output = io.BytesIO()
@@ -251,7 +275,7 @@ st.markdown("Upload your zipped raw detailed report to generate the formatted mu
 
 with st.sidebar:
     st.header("Settings")
-    include_tpl = st.checkbox("Keep 'TEMPELATE' tab in output", value=True)
+    include_tpl = st.checkbox("Keep 'TEMPELATE' tab in output", value=False)
     with st.expander("Override Saved Files (Optional)"):
         store_override = st.file_uploader("Custom Store List (.xlsx)", type=["xlsx"])
         template_override = st.file_uploader("Custom Report Template (.xlsx)", type=["xlsx"])
@@ -297,7 +321,7 @@ if raw_upload is not None:
         selected_date = st.selectbox("Preview Date Sheet", sorted_dates)
         preview_df = pd.DataFrame(daily_data[selected_date]).reindex(TEMPLATE_ROWS).fillna(0)
         preview_df["TOTALS"] = preview_df.sum(axis=1)
-        preview_df.loc["CREDIT"] = preview_df.sum(axis=0)
+        preview_df.loc["Total Sales"] = preview_df.sum(axis=0)
         st.dataframe(preview_df.style.format("{:,.0f}"), width="stretch")
 
         report_bytes = build_report_workbook(template_source, daily_data, include_template_tab=include_tpl)
