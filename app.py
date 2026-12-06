@@ -249,7 +249,7 @@ with st.expander("⚙️ Payment Code Mapping", expanded=False):
     edited_df = st.data_editor(
         pd.DataFrame(mapping_rows),
         num_rows="dynamic",
-        use_container_width=True,
+        width="stretch",
         column_config={
             "Code": st.column_config.NumberColumn("POS Code", step=1, required=True),
             "Report Row": st.column_config.SelectboxColumn("Template Row", options=TEMPLATE_ROWS, required=True),
@@ -274,7 +274,7 @@ if raw_upload is not None:
         preview_df = pd.DataFrame(daily_data[selected_date]).reindex(TEMPLATE_ROWS).fillna(0)
         preview_df["TOTALS"] = preview_df.sum(axis=1)
         preview_df.loc["CREDIT"] = preview_df.sum(axis=0)
-        st.dataframe(preview_df.style.format("{:,.0f}"), use_container_width=True)
+        st.dataframe(preview_df.style.format("{:,.0f}"), width="stretch")
 
         report_bytes = build_report_workbook(template_source, daily_data, include_template_tab=include_tpl)
         out_filename = f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx"
