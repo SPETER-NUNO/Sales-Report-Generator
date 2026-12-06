@@ -11,8 +11,32 @@ import streamlit as st
 st.set_page_config(page_title="Branch Sales Report Generator", page_icon="📊", layout="wide")
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_STORE_LIST_PATH = BASE_DIR / "data" / "Store List (3).xlsx"
-DEFAULT_TEMPLATE_PATH = BASE_DIR / "data" / "DECEMBER 2026 BRANCH SALES.xlsx"
+
+
+def _resolve_repo_file(preferred_names: tuple[str, ...], keywords: tuple[str, ...]) -> Path:
+    search_dirs = [BASE_DIR, BASE_DIR / "data"]
+    for folder in search_dirs:
+        if not folder.exists():
+            continue
+        for name in preferred_names:
+            candidate = folder / name
+            if candidate.exists():
+                return candidate
+        for file_path in sorted(folder.glob("*.xlsx")):
+            lower_name = file_path.name.lower()
+            if any(k in lower_name for k in keywords):
+                return file_path
+    return BASE_DIR / preferred_names[0]
+
+
+DEFAULT_STORE_LIST_PATH = _resolve_repo_file(
+    ("Store List (3).xlsx", "Store List.xlsx"),
+    ("store",),
+)
+DEFAULT_TEMPLATE_PATH = _resolve_repo_file(
+    ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"),
+    ("branch", "sales", "tempelate", "template"),
+)
 
 DEFAULT_CODE_MAPPING = {
     12: "Mpesa",        # MPESA
