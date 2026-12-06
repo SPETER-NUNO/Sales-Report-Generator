@@ -39,23 +39,24 @@ DEFAULT_TEMPLATE_PATH = _resolve_repo_file(
 )
 
 DEFAULT_CODE_MAPPING = {
-    12: "Mpesa",        # MPESA
-    23: "Mpesa",        # MPESA C2B
-    26: "Mpesa",        # MPESA Offline
-    17: "Network",      # Network
-    27: "Network",      # Offline Network EFT
-    25: "Network",      # Network-MPESA
-    13: "KCB EFT",      # KCB EFT
-    22: "KCB EFT",      # Offline KCB EFT
-    15: "Equity EFT",   # EQUITY EFT
-    28: "Equity EFT",   # Offline Equity EFT
-    1:  "Cash",         # Cash
-    29: "Gift Voucher", # Gift Voucher
-    7:  "Gift Voucher", # Voucher
-    8:  "Gift Voucher", # Gift Card
-    21: "Citizen Duka", # Citizen Duka
-    16: "Glovo",        # Glovo
-    14: "E-Commerce",   # E-Commerce
+    12: "Mpesa",              # MPESA
+    23: "Mpesa",              # MPESA C2B
+    26: "Mpesa",              # MPESA Offline
+    17: "Network",            # Network
+    27: "Network",            # Offline Network EFT
+    25: "Network",            # Network-MPESA
+    13: "KCB EFT",            # KCB EFT
+    22: "KCB EFT",            # Offline KCB EFT
+    15: "Equity EFT",         # EQUITY EFT
+    28: "Equity EFT",         # Offline Equity EFT
+    1:  "Cash",               # Cash
+    29: "Gift Voucher",       # Gift Voucher
+    7:  "Gift Voucher",       # Voucher
+    8:  "Gift Voucher",       # Gift Card
+    21: "Citizen Duka",       # Citizen Duka
+    16: "Glovo",              # Glovo
+    14: "E-Commerce",         # E-Commerce
+    9:  "Tender Remove/Float", # Tender Remove/Float
 }
 
 TEMPLATE_ROWS = [
